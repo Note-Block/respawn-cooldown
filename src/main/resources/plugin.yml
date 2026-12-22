@@ -1,0 +1,20 @@
+name: DeathCooldown
+version: 1.0.0
+main: org.noteblock.deathcooldown.DeathCooldownPlugin
+api-version: '1.21'
+description: 死亡惩罚 - 死亡后进入冷却，期间禁止进入服务器
+author: NoteBlock
+website: https://github.com/
+commands:
+  deathcooldown:
+    description: 死亡冷却管理
+    usage: /deathcooldown <reload|info|clear|set> [玩家] [小时]
+    aliases: [dc, deathcd]
+    permission: deathcooldown.admin
+permissions:
+  deathcooldown.admin:
+    description: 管理死亡冷却
+    default: op
+  deathcooldown.bypass:
+    description: 跳过死亡冷却
+    default: false
