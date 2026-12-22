@@ -11,7 +11,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
-$pluginName = "DeathCooldown"
+$pluginName = "RespawnCooldown"
 
 $javac = $null
 $jarTool = $null

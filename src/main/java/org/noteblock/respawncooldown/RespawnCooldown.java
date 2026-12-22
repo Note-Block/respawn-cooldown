@@ -1,5 +1,7 @@
-package org.noteblock.deathcooldown;
+package org.noteblock.respawncooldown;
 
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Location;
@@ -14,10 +16,15 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerLoginEvent;
+import org.bukkit.event.player.PlayerMoveEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitTask;
+import org.bukkit.util.Vector;
 
 import java.io.File;
 import java.io.IOException;
@@ -33,31 +40,23 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * DeathCooldown - 死亡惩罚插件（分级死亡冷却）
+ * RespawnCooldown - 死亡惩罚与重生保护插件
  *
- * 死亡等级 1..4，每次死亡等级 +1（最高 4）：
- *   等级 1: 冷却 10 分钟
- *   等级 2: 冷却 30 分钟
- *   等级 3: 冷却 1 小时
- *   等级 4: 冷却 2 小时
+ * 本插件由原 DeathCooldown 与 SpawnProtect 合并而来：
+ * - 死亡后按等级进入冷却，冷却期间禁止重连；
+ * - 追踪死亡掉落物的自然消失/被捡状态；
+ * - 进服后给予限时重生保护（免伤、免击退/水流，主动移动解除）。
  *
- * 冷却结束后才开始等级衰减倒计时：
- *   等级 1 -> 0 需 30 分钟
- *   等级 2 -> 1 需 1 小时
- *   等级 3 -> 2 需 2 小时
- *   等级 4 -> 3 需 4 小时
- * 等级逐级下降，降到 0 后记录清除。
- *
- * 物品追踪: 死亡时记录物品预计消失时间; 到期时若没人靠近过死亡点则广播"物品已消失";
- *          玩家靠近死亡点(曼哈顿距离)视为物品被捡走。
+ * 死亡等级、冷却、衰减、提示文本、物品追踪和重生保护的所有开关/数值
+ * 均从 config.yml 读取，配置文件使用中文注释。
  */
-public class DeathCooldownPlugin extends JavaPlugin implements Listener, TabCompleter {
+public class RespawnCooldown extends JavaPlugin implements Listener, TabCompleter {
 
     private static final String DATE_PATTERN = "yyyy:MM:dd-HH-mm-ss";
+    private static final LegacyComponentSerializer LEGACY = LegacyComponentSerializer.legacyAmpersand();
 
     private final SimpleDateFormat dateFormat = new SimpleDateFormat(DATE_PATTERN, Locale.ROOT);
     private final SimpleDateFormat displayFormat = new SimpleDateFormat("yyyy年MM月dd日 - HH:mm:ss", Locale.ROOT);
-    private final Map<java.util.UUID, Long> lastMoveCheck = new HashMap<>();
 
     private FileConfiguration config;
     private File recordsFile;
@@ -100,8 +99,39 @@ public class DeathCooldownPlugin extends JavaPlugin implements Listener, TabComp
     private String itemJoinGone;
     private int itemScanSeconds;
     private boolean itemLoadChunk;
+    private boolean itemNotifyOnJoin;
     private final Map<String, Integer> chunkRefCounts = new HashMap<>();
     private final Map<String, String> recordChunk = new HashMap<>();
+
+    // ---- 新增：冷却/提示的附加控制 ----
+    private int expireCheckSeconds;
+    private boolean denyLoginDuringCooldown;
+    private int autoRespawnDelayTicks;
+    private int kickDelayTicks;
+    private String broadcastFallback;
+    private String broadcastItemSuffix;
+
+    // ---- 合并自 SpawnProtect 的重生保护 ----
+    private boolean spawnProtectionEnabled;
+    private int spawnProtectionDurationSeconds;
+    private boolean spawnProtectionOnlyNewPlayers;
+    private boolean spawnProtectionInvulnerable;
+    private boolean spawnProtectionCancelDamage;
+    private boolean spawnProtectionLockVelocity;
+    private boolean spawnProtectionClearVelocityOnJoin;
+    private boolean spawnProtectionResetFallDistance;
+    private boolean spawnProtectionCancelMovement;
+    private boolean spawnProtectionReleaseOnInput;
+    private long spawnProtectionReleaseMillis;
+    private int spawnProtectionUpdateIntervalTicks;
+    private String spawnProtectionBypassPermission;
+    private String spawnProtectionActiveMessage;
+    private String spawnProtectionReleasedMessage;
+    private final Map<java.util.UUID, SpawnEntry> spawnEntries = new HashMap<>();
+
+    private BukkitTask expireTask;
+    private BukkitTask itemTask;
+    private BukkitTask spawnProtectTask;
 
     @Override
     public void onEnable() {
@@ -109,20 +139,52 @@ public class DeathCooldownPlugin extends JavaPlugin implements Listener, TabComp
         loadConfig();
         loadRecords();
         Bukkit.getPluginManager().registerEvents(this, this);
-        Bukkit.getScheduler().runTaskTimer(this, this::checkExpired, 20L * 10L, 20L * 10L);
-        Bukkit.getScheduler().runTaskTimer(this, this::checkItemPicked, 20L * itemScanSeconds, 20L * itemScanSeconds);
-        getLogger().info("DeathCooldown 已启用 (分级冷却 1-4 级: "
+        restartTasks();
+        getLogger().info("RespawnCooldown 已启用 (分级冷却 1-4 级: "
                 + Arrays.toString(toMinutes(levelCooldowns)) + " 分钟, 衰减: "
                 + Arrays.toString(toMinutes(levelDecays)) + " 分钟, 物品消失 "
                 + (itemDespawnMillis / 60_000) + " 分钟, 物品区块加载: "
-                + (itemLoadChunk ? "开" : "关") + " - enabled");
+                + (itemLoadChunk ? "开" : "关") + ", 重生保护: "
+                + (spawnProtectionEnabled ? spawnProtectionDurationSeconds + " 秒" : "关")
+                + " - enabled");
     }
 
     @Override
     public void onDisable() {
+        cancelTasks();
+        clearSpawnProtection();
         releaseAllChunkTickets();
         saveRecords();
-        getLogger().info("DeathCooldown 已关闭" + " - disabled");
+        getLogger().info("RespawnCooldown 已关闭" + " - disabled");
+    }
+
+    private void cancelTasks() {
+        if (expireTask != null) {
+            expireTask.cancel();
+            expireTask = null;
+        }
+        if (itemTask != null) {
+            itemTask.cancel();
+            itemTask = null;
+        }
+        if (spawnProtectTask != null) {
+            spawnProtectTask.cancel();
+            spawnProtectTask = null;
+        }
+    }
+
+    private void restartTasks() {
+        cancelTasks();
+        expireTask = Bukkit.getScheduler().runTaskTimer(this, this::checkExpired,
+                20L * expireCheckSeconds, 20L * expireCheckSeconds);
+        itemTask = Bukkit.getScheduler().runTaskTimer(this, this::checkItemPicked,
+                20L * itemScanSeconds, 20L * itemScanSeconds);
+        if (spawnProtectionEnabled) {
+            spawnProtectTask = Bukkit.getScheduler().runTaskTimer(this, this::tickSpawnProtection,
+                    1L, Math.max(1, spawnProtectionUpdateIntervalTicks));
+        } else {
+            clearSpawnProtection();
+        }
     }
 
     private static long[] toMinutes(long[] ms) {
@@ -142,6 +204,10 @@ public class DeathCooldownPlugin extends JavaPlugin implements Listener, TabComp
         enabled = config.getBoolean("enabled", true);
         kickOnDeath = config.getBoolean("kick-on-death", true);
         useUuid = config.getBoolean("use-uuid", true);
+        denyLoginDuringCooldown = config.getBoolean("deny-login-during-cooldown", true);
+        autoRespawnDelayTicks = Math.max(0, config.getInt("auto-respawn-delay-ticks", 2));
+        kickDelayTicks = Math.max(0, config.getInt("kick-delay-ticks", 1));
+        expireCheckSeconds = Math.max(5, config.getInt("expire-check-seconds", 30));
 
         List<Integer> cdList = config.getIntegerList("death-penalty.cooldowns-minutes");
         List<Integer> decayList = config.getIntegerList("death-penalty.decay-minutes");
@@ -168,6 +234,9 @@ public class DeathCooldownPlugin extends JavaPlugin implements Listener, TabComp
         broadcastMessage = config.getString("broadcast-message", "");
         broadcastAppend = config.getString("broadcast-append",
                 "&7 位置：%x%,%y%,%z%。将在 %expiretime% 可以复活。");
+        broadcastFallback = config.getString("broadcast-fallback",
+                "&7%player% 死了。位置：%x%,%y%,%z%。将在%expiretime%时可以复活。");
+        broadcastItemSuffix = config.getString("broadcast-item-suffix", "&7物品还有%time%消失。");
         expireBroadcast = config.getString("expire-broadcast", "&a%player% 现在可以复活了");
         bypassPermission = config.getString("bypass-permission", "");
         recordDateFormat = config.getString("time-format", DATE_PATTERN);
@@ -207,6 +276,24 @@ public class DeathCooldownPlugin extends JavaPlugin implements Listener, TabComp
                 "&7你的物品位于\"%x%,%y%,%z%\"，物品已自然消失。");
         itemScanSeconds = Math.max(1, config.getInt("item.scan-seconds", 1));
         itemLoadChunk = config.getBoolean("item.load-chunk", true);
+        itemNotifyOnJoin = config.getBoolean("item.notify-on-join", true);
+
+        // 重生保护（合并自原 SpawnProtect）
+        spawnProtectionEnabled = config.getBoolean("spawn-protection.enabled", true);
+        spawnProtectionDurationSeconds = Math.max(1, config.getInt("spawn-protection.duration-seconds", 30));
+        spawnProtectionOnlyNewPlayers = config.getBoolean("spawn-protection.only-new-players", false);
+        spawnProtectionInvulnerable = config.getBoolean("spawn-protection.set-invulnerable", true);
+        spawnProtectionCancelDamage = config.getBoolean("spawn-protection.cancel-damage", true);
+        spawnProtectionLockVelocity = config.getBoolean("spawn-protection.lock-velocity", true);
+        spawnProtectionClearVelocityOnJoin = config.getBoolean("spawn-protection.clear-velocity-on-join", true);
+        spawnProtectionResetFallDistance = config.getBoolean("spawn-protection.reset-fall-distance", true);
+        spawnProtectionCancelMovement = config.getBoolean("spawn-protection.cancel-unauthorized-movement", true);
+        spawnProtectionReleaseOnInput = config.getBoolean("spawn-protection.release-on-input", true);
+        spawnProtectionReleaseMillis = Math.max(0L, config.getLong("spawn-protection.release-message-seconds", 2L) * 1000L);
+        spawnProtectionUpdateIntervalTicks = Math.max(1, config.getInt("spawn-protection.update-interval-ticks", 1));
+        spawnProtectionBypassPermission = config.getString("spawn-protection.bypass-permission", "");
+        spawnProtectionActiveMessage = config.getString("spawn-protection.active-message", "&6无敌保护: %seconds%");
+        spawnProtectionReleasedMessage = config.getString("spawn-protection.released-message", "&7保护解除");
     }
 
     private void loadRecords() {
@@ -688,7 +775,9 @@ public class DeathCooldownPlugin extends JavaPlugin implements Listener, TabComp
                 + " 等级衰减 " + formatDisplay(decayAt) + " - death recorded");
 
         // 全服死亡广播
-        if ("replace".equalsIgnoreCase(broadcastMode)) {
+        if ("none".equalsIgnoreCase(broadcastMode)) {
+            // 关闭死亡广播
+        } else if ("replace".equalsIgnoreCase(broadcastMode)) {
             if (broadcastMessage != null && !broadcastMessage.trim().isEmpty()) {
                 try {
                     String msg = buildMessage(broadcastMessage, player, rec, now);
@@ -703,7 +792,7 @@ public class DeathCooldownPlugin extends JavaPlugin implements Listener, TabComp
                 String suffix = buildMessage(broadcastAppend, player, rec, now);
                 if (itemEnabled) {
                     suffix = suffix + ChatColor.translateAlternateColorCodes('&',
-                            "&7物品还有" + fmtItemMinutes(rec.itemExpire - now) + "消失。");
+                            broadcastItemSuffix.replace("%time%", fmtItemMinutes(rec.itemExpire - now)));
                 }
                 net.kyori.adventure.text.Component append = net.kyori.adventure.text.serializer.legacy
                         .LegacyComponentSerializer.legacySection().deserialize(suffix);
@@ -711,9 +800,7 @@ public class DeathCooldownPlugin extends JavaPlugin implements Listener, TabComp
                 if (original != null) {
                     event.deathMessage(original.append(append));
                 } else {
-                    String fb = buildMessage(
-                            "%player% 死了。位置：%x%,%y%,%z%。将在%expiretime%时可以复活。",
-                            player, rec, now);
+                    String fb = buildMessage(broadcastFallback, player, rec, now);
                     event.deathMessage(net.kyori.adventure.text.serializer.legacy
                             .LegacyComponentSerializer.legacySection().deserialize(fb));
                 }
@@ -724,11 +811,11 @@ public class DeathCooldownPlugin extends JavaPlugin implements Listener, TabComp
 
         if (kickOnDeath) {
             String msg = appendItemLine(buildMessage(deathMessage, player, rec, now), rec, now);
-            Bukkit.getScheduler().runTask(this, () -> {
+            Bukkit.getScheduler().runTaskLater(this, () -> {
                 if (player.isOnline()) {
                     player.kickPlayer(msg);
                 }
-            });
+            }, kickDelayTicks);
         }
     }
 
@@ -741,7 +828,14 @@ public class DeathCooldownPlugin extends JavaPlugin implements Listener, TabComp
                 if (player.isOnline() && player.isDead()) {
                     player.spigot().respawn();
                 }
-            }, 2L);
+                Bukkit.getScheduler().runTask(this, () -> {
+                    if (player.isOnline() && !player.isDead()) {
+                        applySpawnProtection(player);
+                    }
+                });
+            }, autoRespawnDelayTicks);
+        } else {
+            applySpawnProtection(player);
         }
         if (!welcomeEnabled) return;
         Bukkit.getScheduler().runTaskLater(this, () -> {
@@ -761,7 +855,7 @@ public class DeathCooldownPlugin extends JavaPlugin implements Listener, TabComp
 
     /** 玩家重新进服时, 告诉他自己物品的位置与状态(不显示死亡等级) */
     private void sendSelfItemStatus(Player player) {
-        if (!itemEnabled) return;
+        if (!itemEnabled || !itemNotifyOnJoin) return;
         DeathRecord rec = getRecord(keyOf(player));
         if (rec == null) return;
         if (rec.itemStatusShown) return;
@@ -835,7 +929,7 @@ public class DeathCooldownPlugin extends JavaPlugin implements Listener, TabComp
 
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onPlayerLogin(PlayerLoginEvent event) {
-        if (!enabled) return;
+        if (!enabled || !denyLoginDuringCooldown) return;
         Player player = event.getPlayer();
         if (canBypass(player)) return;
         DeathRecord rec = getRecord(keyOf(player));
@@ -850,11 +944,192 @@ public class DeathCooldownPlugin extends JavaPlugin implements Listener, TabComp
     }
 
     // ------------------------------------------------------------------
+    // 重生保护（合并自 SpawnProtect）
+    // ------------------------------------------------------------------
+    @EventHandler
+    public void onPlayerQuit(PlayerQuitEvent event) {
+        SpawnEntry entry = spawnEntries.remove(event.getPlayer().getUniqueId());
+        if (entry != null && entry.invulnerable) {
+            event.getPlayer().setInvulnerable(false);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onSpawnProtectionDamage(EntityDamageEvent event) {
+        if (!spawnProtectionEnabled || !spawnProtectionCancelDamage) {
+            return;
+        }
+        if (!(event.getEntity() instanceof Player player)) {
+            return;
+        }
+        SpawnEntry entry = spawnEntries.get(player.getUniqueId());
+        if (entry != null && !entry.released) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onSpawnProtectionMove(PlayerMoveEvent event) {
+        if (!spawnProtectionEnabled) {
+            return;
+        }
+        Player player = event.getPlayer();
+        SpawnEntry entry = spawnEntries.get(player.getUniqueId());
+        if (entry == null || entry.released) {
+            return;
+        }
+        if (spawnProtectionReleaseOnInput && movedByInput(player)) {
+            releaseSpawnProtection(player, entry);
+            return;
+        }
+        Location from = event.getFrom();
+        Location to = event.getTo();
+        if (to == null) {
+            return;
+        }
+        if (spawnProtectionCancelMovement
+                && (from.getX() != to.getX() || from.getY() != to.getY() || from.getZ() != to.getZ())) {
+            event.setCancelled(true);
+        }
+    }
+
+    private void applySpawnProtection(Player player) {
+        if (!spawnProtectionEnabled) {
+            return;
+        }
+        if (spawnProtectionOnlyNewPlayers && player.hasPlayedBefore()) {
+            return;
+        }
+        if (spawnProtectionBypassPermission != null && !spawnProtectionBypassPermission.trim().isEmpty()
+                && player.hasPermission(spawnProtectionBypassPermission.trim())) {
+            return;
+        }
+        SpawnEntry entry = new SpawnEntry(System.currentTimeMillis() + spawnProtectionDurationSeconds * 1000L);
+        spawnEntries.put(player.getUniqueId(), entry);
+        if (spawnProtectionInvulnerable) {
+            entry.invulnerable = true;
+            player.setInvulnerable(true);
+        }
+        if (spawnProtectionResetFallDistance) {
+            player.setFallDistance(0f);
+        }
+        if (spawnProtectionClearVelocityOnJoin) {
+            player.setVelocity(new Vector(0, 0, 0));
+        }
+        sendSpawnActionBar(player, spawnProtectionActiveMessage, spawnProtectionDurationSeconds);
+    }
+
+    private void tickSpawnProtection() {
+        if (!spawnProtectionEnabled || spawnEntries.isEmpty()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        List<java.util.UUID> finished = new ArrayList<>();
+        for (Map.Entry<java.util.UUID, SpawnEntry> mapEntry : spawnEntries.entrySet()) {
+            java.util.UUID id = mapEntry.getKey();
+            SpawnEntry entry = mapEntry.getValue();
+            Player player = Bukkit.getPlayer(id);
+            if (player == null || !player.isOnline()) {
+                finished.add(id);
+                continue;
+            }
+            if (entry.released) {
+                if (now >= entry.releaseUntil) {
+                    finished.add(id);
+                } else {
+                    sendSpawnActionBar(player, spawnProtectionReleasedMessage, 0);
+                }
+                continue;
+            }
+            if (spawnProtectionReleaseOnInput && movedByInput(player)) {
+                releaseSpawnProtection(player, entry);
+                continue;
+            }
+            if (now >= entry.expireAt) {
+                releaseSpawnProtection(player, entry);
+                continue;
+            }
+            if (spawnProtectionLockVelocity) {
+                player.setVelocity(new Vector(0, 0, 0));
+            }
+            if (spawnProtectionResetFallDistance) {
+                player.setFallDistance(0f);
+            }
+            long remainMillis = entry.expireAt - now;
+            int remain = (int) Math.ceil(remainMillis / 1000.0);
+            if (remain < 1) {
+                remain = 1;
+            }
+            sendSpawnActionBar(player, spawnProtectionActiveMessage, remain);
+        }
+        for (java.util.UUID id : finished) {
+            spawnEntries.remove(id);
+        }
+    }
+
+    private void releaseSpawnProtection(Player player, SpawnEntry entry) {
+        if (entry.released) {
+            return;
+        }
+        entry.released = true;
+        entry.releaseUntil = System.currentTimeMillis() + spawnProtectionReleaseMillis;
+        if (entry.invulnerable) {
+            player.setInvulnerable(false);
+            entry.invulnerable = false;
+        }
+        sendSpawnActionBar(player, spawnProtectionReleasedMessage, 0);
+    }
+
+    private void clearSpawnProtection() {
+        for (java.util.UUID id : new ArrayList<>(spawnEntries.keySet())) {
+            SpawnEntry entry = spawnEntries.get(id);
+            Player player = Bukkit.getPlayer(id);
+            if (entry != null && entry.invulnerable) {
+                if (player != null) {
+                    player.setInvulnerable(false);
+                }
+                entry.invulnerable = false;
+            }
+        }
+        spawnEntries.clear();
+    }
+
+    private boolean movedByInput(Player player) {
+        org.bukkit.Input input = player.getCurrentInput();
+        if (input == null) {
+            return false;
+        }
+        return input.isForward() || input.isBackward() || input.isLeft()
+                || input.isRight() || input.isJump();
+    }
+
+    private void sendSpawnActionBar(Player player, String template, int seconds) {
+        if (template == null || template.isEmpty()) {
+            return;
+        }
+        String text = template.replace("%seconds%", String.valueOf(seconds))
+                .replace("%player%", player.getName());
+        Component component = LEGACY.deserialize(text);
+        player.sendActionBar(component);
+    }
+
+    private static final class SpawnEntry {
+        final long expireAt;
+        long releaseUntil;
+        boolean released;
+        boolean invulnerable;
+
+        SpawnEntry(long expireAt) {
+            this.expireAt = expireAt;
+        }
+    }
+
+    // ------------------------------------------------------------------
     // 命令
     // ------------------------------------------------------------------
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        if (!sender.hasPermission("deathcooldown.admin")) {
+        if (!sender.hasPermission("respawncooldown.admin")) {
             sender.sendMessage(ChatColor.RED + "你没有权限使用该命令。");
             return true;
         }
@@ -867,6 +1142,7 @@ public class DeathCooldownPlugin extends JavaPlugin implements Listener, TabComp
             case "reload":
                 loadConfig();
                 loadRecords();
+                restartTasks();
                 sender.sendMessage(ChatColor.GREEN + "配置已重载。");
                 return true;
             case "info": {
@@ -955,7 +1231,7 @@ public class DeathCooldownPlugin extends JavaPlugin implements Listener, TabComp
     }
 
     private void sendStatus(CommandSender sender) {
-        sender.sendMessage(ChatColor.GOLD + "===== DeathCooldown =====");
+        sender.sendMessage(ChatColor.GOLD + "===== RespawnCooldown =====");
         int total = 0;
         ConfigurationSection section = records.getConfigurationSection("records");
         if (section != null) {

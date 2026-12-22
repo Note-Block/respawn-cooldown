@@ -1,20 +1,18 @@
-name: DeathCooldown
-version: 1.0.0
-main: org.noteblock.deathcooldown.DeathCooldownPlugin
+name: RespawnCooldown
+version: 2.0.0
+main: org.noteblock.respawncooldown.RespawnCooldown
 api-version: '1.21'
-description: 死亡惩罚 - 死亡后进入冷却，期间禁止进入服务器
-author: NoteBlock
-website: https://github.com/
+description: 死亡冷却、死亡掉落物追踪与进服重生保护（原 DeathCooldown + SpawnProtect 合并）
 commands:
-  deathcooldown:
-    description: 死亡冷却管理
-    usage: /deathcooldown <reload|info|clear|set> [玩家] [小时]
-    aliases: [dc, deathcd]
-    permission: deathcooldown.admin
+  respawncooldown:
+    description: RespawnCooldown 管理命令
+    usage: /respawncooldown <reload|info|clear|set> [玩家] [小时]
+    aliases: [rc, respawncd, deathcooldown, dc, deathcd]
+    permission: respawncooldown.admin
 permissions:
-  deathcooldown.admin:
-    description: 管理死亡冷却
+  respawncooldown.admin:
+    description: 管理死亡冷却与重生保护
     default: op
-  deathcooldown.bypass:
+  respawncooldown.bypass:
     description: 跳过死亡冷却
     default: false
