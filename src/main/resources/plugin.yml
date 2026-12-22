@@ -2,7 +2,7 @@ name: RespawnCooldown
 version: 2.0.0
 main: org.noteblock.respawncooldown.RespawnCooldown
 api-version: '1.21'
-description: 死亡冷却、死亡掉落物追踪与进服重生保护（原 DeathCooldown + SpawnProtect 合并）
+description: 死亡冷却、死亡掉落物追踪与进服重生保护
 commands:
   respawncooldown:
     description: RespawnCooldown 管理命令

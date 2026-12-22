@@ -1,23 +1,23 @@
 # RespawnCooldown
 
-> Paper/Purpur 1.21.11 插件 · 仓库 `respawn-cooldown` · 版本 `2.0.0`
+> Paper/Purpur 1.21.11 插件  `2.0.0`
 
 ## 简介
 
-RespawnCooldown 由原 DeathCooldown 与 SpawnProtect 合并并重命名：提供分级死亡冷却、死亡掉落物追踪，以及进服重生保护。所有开关和可调数值都在 `config.yml` 中，并使用中文注释。
+分级死亡冷却、死亡掉落物追踪，以及进服重生保护。让死亡的代价更大。
 
 ## 功能
 
 - **死亡冷却**
-  - 玩家死亡后进入分级冷却（默认 1–4 级：5/15/30/60 分钟），冷却期间拒绝重新登录。
-  - 冷却结束后按配置的衰减时间逐级降低死亡等级（默认 30/90/180/360 分钟）。
-  - 支持死亡后踢出、踢出/重连消息、全服死亡广播（append / replace / none）、欢迎消息、冷却列表和到期广播。
+  - 玩家死亡后进入分级冷却，冷却期间拒绝重新登录。
+  - 冷却结束后按配置的衰减时间逐级降低死亡等级。
+  - 支持死亡后踢出、踢出和重连的消息提示、全服死亡广播、欢迎消息、冷却列表和到期广播。
   - `deny-login-during-cooldown` 可关闭冷却期间拒绝登录；`kick-delay-ticks`、`auto-respawn-delay-ticks` 可调。
 - **死亡掉落物追踪**
   - 记录死亡掉落物的预计消失时间，玩家重新进服时提示物品位置/剩余时间/被捡状态。
   - 可保持死亡点区块加载，检测玩家靠近视为被捡，自然消失时广播。
   - 物品消失时间、检测间隔、靠近半径、是否加载区块、是否进服提示和所有提示文本都可配置。
-- **进服重生保护（原 SpawnProtect）**
+- **进服重生保护**
   - 进服后在配置时长内免伤、免击退/水流，主动移动立即解除。
   - 可分别开关：保护时长、只保护新玩家、无敌状态、伤害取消、速度锁定、进服清零速度、摔落距离重置、无输入位移取消、主动移动解除、解除提示时长、刷新间隔、绕过权限及动作栏消息。
   - 动作栏显示保护倒计时；解除后显示“保护解除”提示。
@@ -29,7 +29,7 @@ RespawnCooldown 由原 DeathCooldown 与 SpawnProtect 合并并重命名：提�
 
 | 命令 | 用法 | 说明 | 权限 |
 | --- | --- | --- | --- |
-| `respawncooldown` | `/respawncooldown reload` | 重载配置（同时重启内部定时任务） | `respawncooldown.admin` |
+| `respawncooldown` | `/respawncooldown reload` | 重载配置 | `respawncooldown.admin` |
 | `respawncooldown` | `/respawncooldown info <玩家>` | 查看玩家死亡记录 | `respawncooldown.admin` |
 | `respawncooldown` | `/respawncooldown clear <玩家>` | 清除玩家死亡记录 | `respawncooldown.admin` |
 | `respawncooldown` | `/respawncooldown set <玩家> <小时>` | 设置剩余冷却小时数 | `respawncooldown.admin` |
@@ -65,8 +65,8 @@ RespawnCooldown 由原 DeathCooldown 与 SpawnProtect 合并并重命名：提�
 ### 环境要求
 
 - JDK 21
-- Paper API 1.21.11（`paper-api-1.21.11-R0.1-SNAPSHOT.jar`）
-- Paper API 的传递依赖（Adventure 4.26.1、Gson 2.13.2 等）；通过 `-LibsDir` 指定所在目录
+- Paper API 1.21.11
+- Paper API 的传递依赖；通过 `-LibsDir` 指定所在目录
 
 ### 编译
 

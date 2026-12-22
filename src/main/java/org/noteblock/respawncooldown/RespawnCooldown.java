@@ -42,13 +42,9 @@ import java.util.Objects;
 /**
  * RespawnCooldown - 死亡惩罚与重生保护插件
  *
- * 本插件由原 DeathCooldown 与 SpawnProtect 合并而来：
  * - 死亡后按等级进入冷却，冷却期间禁止重连；
- * - 追踪死亡掉落物的自然消失/被捡状态；
- * - 进服后给予限时重生保护（免伤、免击退/水流，主动移动解除）。
- *
- * 死亡等级、冷却、衰减、提示文本、物品追踪和重生保护的所有开关/数值
- * 均从 config.yml 读取，配置文件使用中文注释。
+ * - 追踪死亡掉落物的自然消失与被捡状态；
+ * - 进服后给予限时重生保护。
  */
 public class RespawnCooldown extends JavaPlugin implements Listener, TabCompleter {
 
@@ -62,13 +58,13 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
     private File recordsFile;
     private YamlConfiguration records;
 
-    // ---- 冷却/分级 ----
+    // 冷却与分级
     private boolean enabled;
     private boolean kickOnDeath;
     private boolean useUuid;
     private int maxLevel;
-    private long[] levelCooldowns;   // 等级 1..maxLevel 的冷却(ms)
-    private long[] levelDecays;      // 等级 1..maxLevel 衰减到下一级所需(ms)
+    private long[] levelCooldowns;   
+    private long[] levelDecays;  
     private String deathMessage;
     private String kickMessage;
     private String broadcastMode;
@@ -84,7 +80,7 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
     private String cooldownListFormat;
     private String cooldownListEmpty;
 
-    // ---- 物品追踪 ----
+    // 物品追踪
     private boolean itemEnabled;
     private long itemDespawnMillis;
     private int itemPickupRadius;
@@ -103,7 +99,7 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
     private final Map<String, Integer> chunkRefCounts = new HashMap<>();
     private final Map<String, String> recordChunk = new HashMap<>();
 
-    // ---- 新增：冷却/提示的附加控制 ----
+    // 冷却与提示的附加控制
     private int expireCheckSeconds;
     private boolean denyLoginDuringCooldown;
     private int autoRespawnDelayTicks;
@@ -111,7 +107,7 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
     private String broadcastFallback;
     private String broadcastItemSuffix;
 
-    // ---- 合并自 SpawnProtect 的重生保护 ----
+    // 重生保护
     private boolean spawnProtectionEnabled;
     private int spawnProtectionDurationSeconds;
     private boolean spawnProtectionOnlyNewPlayers;
@@ -140,7 +136,7 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
         loadRecords();
         Bukkit.getPluginManager().registerEvents(this, this);
         restartTasks();
-        getLogger().info("RespawnCooldown 已启用 (分级冷却 1-4 级: "
+        getLogger().info("RespawnCooldown 已启用 分级冷却 1-4 级: "
                 + Arrays.toString(toMinutes(levelCooldowns)) + " 分钟, 衰减: "
                 + Arrays.toString(toMinutes(levelDecays)) + " 分钟, 物品消失 "
                 + (itemDespawnMillis / 60_000) + " 分钟, 物品区块加载: "
@@ -195,9 +191,8 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
         return out;
     }
 
-    // ------------------------------------------------------------------
-    // 配置 / 记录
-    // ------------------------------------------------------------------
+
+    // 配置
     private void loadConfig() {
         reloadConfig();
         config = getConfig();
@@ -278,7 +273,7 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
         itemLoadChunk = config.getBoolean("item.load-chunk", true);
         itemNotifyOnJoin = config.getBoolean("item.notify-on-join", true);
 
-        // 重生保护（合并自原 SpawnProtect）
+        // 重生保护
         spawnProtectionEnabled = config.getBoolean("spawn-protection.enabled", true);
         spawnProtectionDurationSeconds = Math.max(1, config.getInt("spawn-protection.duration-seconds", 30));
         spawnProtectionOnlyNewPlayers = config.getBoolean("spawn-protection.only-new-players", false);
@@ -333,9 +328,8 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
         }
     }
 
-    // ------------------------------------------------------------------
-    // 时间/格式化
-    // ------------------------------------------------------------------
+
+    // 时间与格式化
     private String formatTime(long millis) {
         synchronized (dateFormat) {
             return dateFormat.format(new Date(millis));
@@ -359,7 +353,7 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
         }
     }
 
-    /** 剩余时间显示: x时x分x秒 */
+    // 剩余时间显示: x时x分x秒
     private static String fmtRemaining(long millis) {
         long totalSeconds = Math.max(0, millis) / 1000L;
         long hours = totalSeconds / 3600;
@@ -386,13 +380,13 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
         return (s / 60) + "分" + (s % 60) + "秒";
     }
 
-    /** 下一次死亡的冷却时长(毫秒): 当前等级 +1, 封顶 maxLevel */
+    // 下一次死亡的冷却时长 毫秒: 当前等级 +1, 最高 maxLevel
     private long nextCooldownMillis(int currentLevel) {
         int next = Math.max(1, Math.min(currentLevel + 1, maxLevel));
         return levelCooldowns[next - 1];
     }
 
-    /** 冷却时长显示: 60分 -> 1小时, 15分 -> 15分钟 */
+    // 冷却时长显示: 60分 -> 1小时, 15分 -> 15分钟 
     private static String fmtCooldownHuman(long millis) {
         long minutes = Math.round(millis / 60_000.0);
         if (minutes >= 60 && minutes % 60 == 0) {
@@ -400,7 +394,7 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
         }
         return minutes + "分钟";
     }
-    /** 纯数字小时(2 -> "2", 0.166h -> "0.2") */
+    // 数字小时(2 -> "2", 0.166h -> "0.2")
     private static String fmtHours(long millis) {
         double h = millis / 3600_000.0;
         String s = String.format(Locale.ROOT, "%.1f", h);
@@ -420,9 +414,7 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
         return String.valueOf(Math.round(v));
     }
 
-    // ------------------------------------------------------------------
     // 记录读写
-    // ------------------------------------------------------------------
     private String keyOf(Player player) {
         return useUuid ? player.getUniqueId().toString() : player.getName();
     }
@@ -466,7 +458,6 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
         }
         level = Math.max(0, Math.min(maxLevel, level));
         if (level == 0) {
-            // 无惩罚等级: 记录只是物品信息, 冷却视为已结束
             cooldownEnd = time;
             decayAt = time;
         } else {
@@ -518,9 +509,8 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
         return key;
     }
 
-    // ------------------------------------------------------------------
+
     // 消息构造
-    // ------------------------------------------------------------------
     private String buildMessage(String template, Player player, DeathRecord rec, long now) {
         long deathTime = rec == null ? now : rec.time;
         long cooldownEnd = rec == null ? now : rec.cooldownEnd;
@@ -560,9 +550,7 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
         return msg + "\n" + ChatColor.translateAlternateColorCodes('&', line);
     }
 
-    // ------------------------------------------------------------------
-    // 物品所在区块保持加载(直到物品消失)
-    // ------------------------------------------------------------------
+    // 物品所在区块保持加载
     private static String chunkKeyOf(String world, double x, double z) {
         int cx = ((int) Math.floor(x)) >> 4;
         int cz = ((int) Math.floor(z)) >> 4;
@@ -602,7 +590,7 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
         }
     }
 
-    /** 物品存在 -> 保持死亡点区块加载; 物品消失/被捡 -> 释放 */
+    // 物品存在 保持死亡点区块加载; 物品消失 被捡 释放
     private void syncRecordTicket(String recordKey, DeathRecord rec, long now) {
         if (!itemLoadChunk) return;
         boolean active = itemEnabled && rec != null && !rec.picked && now < rec.itemExpire;
@@ -643,9 +631,7 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
         return player.hasPermission(bypassPermission.trim());
     }
 
-    // ------------------------------------------------------------------
     // 物品追踪
-    // ------------------------------------------------------------------
     private void checkItemPickedFor(Player p, long now) {
         ConfigurationSection section = records.getConfigurationSection("records");
         if (section == null) return;
@@ -680,7 +666,7 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
         }
     }
 
-    /** 冷却到期广播 + 等级衰减 + 物品消失广播 */
+    // 冷却到期广播   等级衰减   物品消失广播
     private void checkExpired() {
         ConfigurationSection section = records.getConfigurationSection("records");
         if (section == null) return;
@@ -689,7 +675,7 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
             DeathRecord rec = getRecord(key);
             if (rec == null) continue;
 
-            // 1) 冷却结束广播
+            //冷却结束广播
             if (rec.level > 0 && !rec.cooldownAnnounced && now >= rec.cooldownEnd) {
                 String name = rec.name.isEmpty() ? resolveName(key) : rec.name;
                 if (expireBroadcast != null && !expireBroadcast.trim().isEmpty()) {
@@ -705,7 +691,7 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
                 setRecord(key, rec);
             }
 
-            // 2) 等级衰减（冷却结束后才开始）
+            //等级衰减
             if (rec.level > 0 && now >= rec.cooldownEnd && now >= rec.decayAt) {
                 int newLevel = rec.level - 1;
                 if (newLevel <= 0) {
@@ -724,7 +710,7 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
                 rec = updated;
             }
 
-            // 3) 物品到期广播
+            //物品到期广播
             if (itemEnabled && now >= rec.itemExpire && !rec.notified) {
                 if (!rec.picked && itemExpiredBroadcast != null && !itemExpiredBroadcast.trim().isEmpty()) {
                     String name = rec.name.isEmpty() ? resolveName(key) : rec.name;
@@ -740,14 +726,13 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
                 rec = updated;
             }
 
-            // 物品还在 -> 保持区块加载; 消失/被捡 -> 释放
+            // 物品还在 保持区块加载; 消失或被捡 释放
             syncRecordTicket(key, rec, now);
         }
     }
 
-    // ------------------------------------------------------------------
+
     // 事件
-    // ------------------------------------------------------------------
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPlayerDeath(PlayerDeathEvent event) {
         if (!enabled) return;
@@ -822,7 +807,7 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerJoin(PlayerJoinEvent event) {
         Player player = event.getPlayer();
-        // 死亡时被踢出的玩家, 重新进服时自动重生(不用客户端手动点"重生")
+        // 死亡时被踢出的玩家, 重新进服时自动重生
         if (player.isDead()) {
             Bukkit.getScheduler().runTaskLater(this, () -> {
                 if (player.isOnline() && player.isDead()) {
@@ -853,7 +838,7 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
         }, welcomeDelayTicks);
     }
 
-    /** 玩家重新进服时, 告诉他自己物品的位置与状态(不显示死亡等级) */
+    // 玩家重新进服时, 告诉其自己物品的位置与状态
     private void sendSelfItemStatus(Player player) {
         if (!itemEnabled || !itemNotifyOnJoin) return;
         DeathRecord rec = getRecord(keyOf(player));
@@ -880,7 +865,7 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
         setRecord(keyOf(player), updated);
     }
 
-    /** 列出仍在冷却中的玩家(灰色) */
+    /** 列出仍在冷却中的玩家 */
     private void sendCooldownList(Player viewer) {
         ConfigurationSection section = records.getConfigurationSection("records");
         if (section == null) return;
@@ -943,9 +928,7 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
                 + " 剩余冷却 " + fmtRemaining(remaining) + " (" + rec.describe() + ")" + " - login denied: death cooldown");
     }
 
-    // ------------------------------------------------------------------
-    // 重生保护（合并自 SpawnProtect）
-    // ------------------------------------------------------------------
+    // 重生保护
     @EventHandler
     public void onPlayerQuit(PlayerQuitEvent event) {
         SpawnEntry entry = spawnEntries.remove(event.getPlayer().getUniqueId());
@@ -1124,9 +1107,7 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
         }
     }
 
-    // ------------------------------------------------------------------
     // 命令
-    // ------------------------------------------------------------------
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (!sender.hasPermission("respawncooldown.admin")) {
@@ -1303,9 +1284,7 @@ public class RespawnCooldown extends JavaPlugin implements Listener, TabComplete
         return out;
     }
 
-    // ------------------------------------------------------------------
-    // 数据类
-    // ------------------------------------------------------------------
+    // 数据
     private static final class DeathRecord {
         final long time;
         final String world;
